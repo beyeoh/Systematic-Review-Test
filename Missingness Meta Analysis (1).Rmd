@@ -1,0 +1,389 @@
+---
+title: "Missingness Meta analysis"
+author: "tovah"
+date: "`r Sys.Date()`"
+output: html_document
+---
+
+```{r load packages, include=FALSE}
+library(pacman)
+
+p_load(tidyverse, meta, metafor, devtools, clubSandwich, install = TRUE)
+
+devtools::install_github("MathiasHarrer/dmetar")
+```
+
+
+Steps: 
+1) load data 
+```{r load data}
+
+data<- read.csv("/Users/tovah/Desktop/PostDoc/Systematic review/Jul 31 2025 review_399820_extracted_data_csv_20250801001455.csv")
+
+```
+
+The data is weird. We have a problem - right now each questionnaire is coming out as it's own set of variables for the outcomes. That means that we have many many many variables for outcomes when we should have like 10. 
+Problem. 
+
+Solution - what if we try setting it long and and then wide again. 
+
+```{r rename first columns}
+#first, set everything to character
+longdata <- data%>%
+  mutate(across(everything(), as.character))
+#pivot longer
+longdata <- pivot_longer(longdata, 
+  cols = 69:1163, 
+  values_to = "value"
+)
+
+#set blanks to NA 
+longdata <- longdata%>%
+  mutate(value = na_if(value, "")) 
+
+#filter for data only 
+longdata <- filter(longdata, !is.na(value))
+
+
+#remove values that are "Standard", "Not Applicable" "Primary" and "Baseline" 
+longdata <- filter(longdata, value != "Standard" & value != "Primary" & value != "Baseline" & value != "Not applicable", name != "Reported.outcomes.in.study")
+
+#rename variables based on what's in the name
+longdata <- longdata%>%
+  mutate(nameshort = case_when(
+   str_detect(name, "Reported\\.name") ~ "reported_name", 
+  str_detect(name, "Outcome\\.type") ~ "outcome_type", 
+   str_detect(name, "Reported\\.as") ~ "reported_as", 
+  str_detect(name, "\\.\\.\\.Scale") ~ "scale_name", 
+   str_detect(name, "Number\\.of\\.completers") ~ "result_completers", 
+  str_detect(name, "to\\.have\\.completed") ~ "result_denominator", 
+   str_detect(name, "entering\\.program") ~ "administration_delay", 
+  str_detect(name, "\\.\\.symptoms\\.") ~ "measure_focus", 
+   str_detect(name, "Translated") ~ "measure_translated", 
+  str_detect(name, "items") ~ "measure_items", 
+  str_detect(name, "non\\.completers") ~ "completion_comparison", 
+   str_detect(name, "Time\\.of\\.administration") ~ "measure_timeofadmin", 
+  str_detect(name, "Response\\.style") ~ "response_style", 
+  str_detect(name, "based\\.care") ~ "decision_making" 
+   ))%>%
+  #create a new variable listing the number of the self report 
+  #####THIS HAS TO BE CHEKCED FOR NEW DATA ###
+  mutate(numberofselfreport = case_when(
+    str_detect(name, "Self\\.report\\.1") ~ "one",
+    str_detect(name, "Self\\.report\\.2") ~ "two",
+    str_detect(name, "Self\\.report\\.3") ~ "three",
+    str_detect(name, "Self\\.report\\.4") ~ "four",
+    str_detect(name, "Self\\.report\\.5") ~ "five",
+    str_detect(name, "Self\\.report\\.6") ~ "six",
+    str_detect(name, "Self\\.report\\.7") ~ "seven",
+    str_detect(name, "Self\\.report\\.8") ~ "eight",
+    str_detect(name, "Self\\.report\\.9") ~ "nine",
+  ))%>%
+  select(-name)
+
+#Set blank spaces to NA 
+longdata <- mutate(longdata, across(everything(), ~na_if(.,"")))
+
+#Pivot wider 
+widedata <- pivot_wider(longdata,id_cols= 1:68, names_from = c("nameshort", "numberofselfreport"), values_from = value)
+
+
+#set 999 as NA  
+widedata <- mutate(widedata, across(everything(), ~na_if(.,"999")))
+
+#put 1027 as denominator for Radharshikan 
+###CHECK THAT THIS IS STILL IN THE RIGHT PLACE FOR NEW DATA 
+
+widedata[14,74] <- "1027"
+
+###Chanen measure 2 seems to be missing it's completers info - we should check this.
+#Should be 17 (g1), 23 (g2), 33 (g3), 67 (g4)
+###SHOULD NOT BE NEEDED FOR NEW DATA 
+
+widedata[1,"result_completers_two"] <- "17"
+widedata[2,"result_completers_two"] <- "23"
+widedata[3,"result_completers_two"] <- "33"
+widedata[4,"result_completers_two"] <- "67"
+
+```
+
+For the psychosis study only, we're going to remove subgroups which are not psychosis. We don't need ot do this for overall.  
+
+Chanen - BPD 
+Chanen - clinical comparison 
+Rammou - comparison group 
+Thompson - no BPD 
+```{r remove nonpsychosis groups}
+
+widedata<- mutate(widedata, 
+                  drop = case_when(
+                    Study.ID == "Chanen 2024" & Group.name == "BPD" ~ 1, 
+                    Study.ID == "Chanen 2024" & Group.name == "clinical comparison" ~ 1,
+                    Study.ID == "Rammou 2023" & Group.name == "comparison group" ~ 1,
+                    Study.ID == "Thompson 2019" & Group.name == "no BPD" ~ 1,
+                    .default = 0
+                  ))
+
+widedata%>%
+  select(Study.ID, Group.name, drop)
+widedata<- widedata %>%
+  filter(drop != 1)%>%
+  select(-drop)
+```
+
+
+#chua 2021 needs to drop first two measures 
+```{r drop chua}
+widedata<- widedata%>%
+  mutate(across((contains("_one")), ~ ifelse(Study.ID == "Chua 2021", NA, .)))%>%
+  mutate(across((contains("_two")), ~ ifelse(Study.ID == "Chua 2021", NA, .)))%>%
+  mutate(reported_name_one = case_when(Study.ID == "Chua 2021" ~ 
+    reported_name_three, .default = reported_name_one))%>%
+    mutate(outcome_type_one = case_when(Study.ID == "Chua 2021" ~ 
+    outcome_type_three, .default = outcome_type_one))%>%
+    mutate(reported_as_one = case_when(Study.ID == "Chua 2021" ~ 
+    reported_as_three, .default = reported_as_one))%>%
+    mutate(result_completers_one = case_when(Study.ID == "Chua 2021" ~ 
+    result_completers_three, .default = result_completers_one))%>%
+    mutate(result_denominator_one = case_when(Study.ID == "Chua 2021" ~ 
+    result_denominator_three, .default = result_denominator_one))%>%
+    mutate(administration_delay_one = case_when(Study.ID == "Chua 2021" ~ 
+    administration_delay_three, .default = administration_delay_one))%>%
+    mutate(measure_focus_one = case_when(Study.ID == "Chua 2021" ~ 
+    measure_focus_three, .default = measure_focus_one))%>%
+    mutate(measure_translated_one = case_when(Study.ID == "Chua 2021" ~ 
+    measure_translated_three, .default = measure_translated_one))%>%
+    mutate(measure_items_one = case_when(Study.ID == "Chua 2021" ~ 
+    measure_items_three, .default = measure_items_one))%>%
+    mutate(completion_comparison_one = case_when(Study.ID == "Chua 2021" ~ 
+    completion_comparison_three, .default = completion_comparison_one))%>% 
+    mutate(measure_timeofadmin_one = case_when(Study.ID == "Chua 2021" ~ 
+    measure_timeofadmin_three, .default = measure_timeofadmin_one))%>%
+    mutate(response_style_one = case_when(Study.ID == "Chua 2021" ~ 
+    response_style_three, .default = response_style_one))%>%
+    mutate(decision_making_one = case_when(Study.ID == "Chua 2021" ~ 
+    decision_making_three, .default = decision_making_one))%>%
+  mutate(across((contains("_three")), ~ ifelse(Study.ID == "Chua 2021", NA, .)))
+
+# test%>%
+#   filter(Study.ID == "Chua 2021")%>%
+#   t()
+
+```
+#fujita 2015 needs to  replace with first measure with third 
+
+```{r drop fujita}
+widedata<- widedata%>%
+  mutate(across((contains("_one")), ~ ifelse(Study.ID == "Fujita 2015", NA, .)))%>%
+  mutate(across((contains("_two")), ~ ifelse(Study.ID == "Fujita 2015", NA, .)))%>%
+  mutate(reported_name_one = case_when(Study.ID == "Fujita 2015" ~ 
+    reported_name_three, .default = reported_name_one))%>%
+    mutate(outcome_type_one = case_when(Study.ID == "Fujita 2015" ~ 
+    outcome_type_three, .default = outcome_type_one))%>%
+    mutate(reported_as_one = case_when(Study.ID == "Fujita 2015" ~ 
+    reported_as_three, .default = reported_as_one))%>%
+    mutate(result_completers_one = case_when(Study.ID == "Fujita 2015" ~ 
+    result_completers_three, .default = result_completers_one))%>%
+    mutate(result_denominator_one = case_when(Study.ID == "Fujita 2015" ~ 
+    result_denominator_three, .default = result_denominator_one))%>%
+    mutate(administration_delay_one = case_when(Study.ID == "Fujita 2015" ~ 
+    administration_delay_three, .default = administration_delay_one))%>%
+    mutate(measure_focus_one = case_when(Study.ID == "Fujita 2015" ~ 
+    measure_focus_three, .default = measure_focus_one))%>%
+    mutate(measure_translated_one = case_when(Study.ID == "Fujita 2015" ~ 
+    measure_translated_three, .default = measure_translated_one))%>%
+    mutate(measure_items_one = case_when(Study.ID == "Fujita 2015" ~ 
+    measure_items_three, .default = measure_items_one))%>%
+    mutate(completion_comparison_one = case_when(Study.ID == "Fujita 2015" ~ 
+    completion_comparison_three, .default = completion_comparison_one))%>% 
+    mutate(measure_timeofadmin_one = case_when(Study.ID == "Fujita 2015" ~ 
+    measure_timeofadmin_three, .default = measure_timeofadmin_one))%>%
+    mutate(response_style_one = case_when(Study.ID == "Fujita 2015" ~ 
+    response_style_three, .default = response_style_one))%>%
+    mutate(decision_making_one = case_when(Study.ID == "Fujita 2015" ~ 
+    decision_making_three, .default = decision_making_one))%>%
+  mutate(across((contains("_three")), ~ ifelse(Study.ID == "Fujita 2015", NA, .)))
+# 
+# widedata%>%
+#   filter(Study.ID == "Fujita 2015")%>%
+#   t()
+
+```
+#Radhakrishnan 2018 is being triple counted - to deal with this, we're first going to cut the data down to the most interesting variables. The reason it was kept separate is because the demos are given separately, but the results (as pertinent to this study) are all together. So we want to save the demos, but keep the variables of interest to this study, and limit it to only one version. 
+#check this with new data - make sure you're keeping what you want to have
+
+```{r cut down data and minimize Radhakrishnan 2018}
+widedataminimal <- widedata%>%
+  select(Study.ID, Group.name, "Identification..Country", "Methods..Self.report.measures", contains(c("scale_name", "result_completers", "result_denominator", "measure_focus", "translated","measure_items")))%>%
+   select(Study.ID, Group.name, "Identification..Country", "Methods..Self.report.measures",  contains("_one"),  contains("_two"), contains("_three"), contains("_four"),  contains("_five"),  contains("_six"),  contains("_seven"),  contains("_eight"),  contains("_nine"))
+  
+widedataminimal <- widedataminimal%>%
+  filter(!(Study.ID == "Radhakrishnan 2018" & Group.name == "91-95% Fidelity"))%>%
+   filter(!(Study.ID == "Radhakrishnan 2018" & Group.name == "81-90% Fidelity"))
+```
+
+#organize it so you can use every self-report  - pivot longer again 
+
+## START HERE - fix the pivot so that you have two different variables (for completers and denominator, and then everything else)
+
+
+```{r pivot longer}
+
+#first pivot it all longer based on scale number
+wkdb <- widedataminimal%>%
+  pivot_longer(cols = contains(c("_one", "_two", "_three", "_four", "_five", "_six", "_seven", "_eight", "_nine")), names_to = c("part1", "part2", "scale_number"), names_sep = "_")%>%
+ unite(variable, part1, part2,sep="_")
+
+#remove rows without values (scales that study didn't have)
+wkdb<- filter(wkdb, !is.na(value))
+
+
+wkdb <- pivot_wider(wkdb, names_from = variable, values_from =value)
+
+```
+
+check class of data, change if needed 
+
+```{r change class of data}
+str(wkdb)
+
+
+wkdb <- wkdb %>% 
+  mutate(result_completers = as.numeric(result_completers),result_denominator = as.numeric(result_denominator), measure_items = as.numeric(measure_items))
+str(wkdb)
+
+
+```
+3) save the new data as an rda file (save(dataframe, file name))
+
+```{r save the data}
+save(wkdb, file = "/Users/tovah/Desktop/PostDoc/Systematic review/psychosisdata")
+
+load("/Users/tovah/Desktop/PostDoc/Systematic review/psychosisdata")
+```
+#this is if you're running a simple/unnested meta
+# partmodel <- metaprop(event = result_completers,
+#                    n = result_denominator,
+#                    studlab = Study.ID,
+#                    data = wkdb,
+#                    method = "GLMM",
+#                    sm = "PLOGIT",
+#                    fixed = FALSE,
+#                    random = TRUE,
+#                    method.random.ci = "HK",
+#                    title = "Missingness")
+# summary(partmodel)
+# dmetar::find.outliers(partmodel)
+# meta::forest(partmodel)
+#
+#
+# meta::funnel(partmodel,
+#              xlim = c(-10, 10),
+#              studlab = TRUE)
+#
+#
+# dmetar::InfluenceAnalysis(partmodel, random=TRUE)
+# plot(partmodel,"Influence")
+# dmetar::find.outliers(partmodel)
+
+4) run the meta analysis - for three level meta (nesting for assessments and groups within studies) we need to use the package "metafor" 
+```{r run the meta analysis}
+
+#to do this, we need to create an effectsize id column (es.id)
+wkdb <- wkdb%>%
+  mutate(es.id = row_number())
+
+#for metafor we also need to create two new columns- the proportion and one that is the variance. The book (“Doing Meta-Analysis with R: A Hands-On Guide”.) recommends using logit transformed proportions 
+#we set the measure as "PLO" for the logit transformed proportion (i.e., log odds), and identify the relevant columns to choose
+test <- escalc("PLO",  xi =result_completers, ni = result_denominator, data = wkdb)
+
+
+full.model <- rma.mv(yi = yi, 
+                     V = vi, 
+                     slab = Study.ID,
+                     data = test,
+                     random = ~ 1 | Study.ID/es.id, 
+                     test = "t", 
+                     method = "REML")
+#this gives us the data for the logit transformed proportion (log odds, rather than proportion)
+summary(full.model)
+
+#variance components gives us the variances for each level - sigma2.1 is level 3 between custer variance (equivalent to between study tau squared). We see that the variance at this level is greater than the effect - substantial. The sigma2.2 is within cluster variance - which seems to be pretty small. nlvls col shows how many groups at each level. #it's pretty heterogeneous. 
+#the model results that come out of this are log odds 
+
+#this inverts the log odds transformation to give us the proportion again 
+predict(full.model, transf = transf.ilogit)
+
+#we can break down variance across levels by calculating multilevel I2- amount of variability attributable to true effect size differences between and within clusters. 
+
+i2 <- dmetar::var.comp(full.model)
+summary(i2)
+
+#we see very little variance at the individual level or within clusters. Almost all the variance is between studies. 
+plot(i2)
+
+#outliers - these seem pretty small as well. It shows how many standard deviations the estimate changes when you leave x study out. 
+outliers <- dfbetas(full.model)
+#influence
+influence <- cooks.distance(full.model)%>%as.data.frame() #these are all extremely small 
+plot(influence,  xlab="Observed Outcome", ylab="Cook's Distance")
+
+#forest 
+forest(full.model, atransf = plogis)
+#funnel
+funnel(full.model)
+
+```
+
+
+####Notes from reading the book. 
+We're going to be used logit-normed transformed proportions (giving us the odds, which are approximately normal with no range restrictions) - event = number of observations, n = sample size. meta analysis function performs logit tranformation. 
+
+We'll also use a random effects model. 
+tau squared is then the between-study hetergeneity /variance of the distribution of true effects. This adjusts the random-effects eight for each observation. In an overview paper, Veroniki and colleagues (2016) reviewed evidence on the robustness of various τ2 estimators. They recommended the Paule-Mandel method for both binary and continuous effect size data, and the restricted maximum likelihood estimator for continuous outcomes. sqrt(tau squared) can be used to give confidence intervals - measure o fheterogeneity 
+Applying a Knapp-Hartung adjustment is usually sensible. 
+
+function for raw binary proportion data is metaprop - to logit transform sm = "PLOGIT". Will do a generalized linear mixed effects model. Can't use the different tau squared estimators, have to use ML. 
+
+Then need to lok at heterogeneity. Isquared is the percentage of variability in the effect sizes not caused by sampling errors, if it's lower than zero round to zero.  <25% low heterogeneity, 50$ moderate heterogeneity, 75% substantial heterogeneity 
+
+SET PREDICTION = TRUE TO GET PREDICTION INTERVALS 
+
+Can use find.outliers and rerun to see what studies are outliers and what the effects would be without them. 
+InfluenceAnalysis(x, random=TRUE) can be used on your meta-analysis object to see if there's influential stuides. add "baujat" to get a plot. Other analyses also available - look at chapter 5.4.2
+
+
+meta::forest for forest plot. comb.random = TRUE, prediction = TRUE, 
+
+can do meta regression on our meta-analysis object. Use Knapp-Hartung adjustment,be parsimoniuous, check for colinnearity (high correlations)
+
+e.g. m.qual.rep <- rma(yi = yi, 
+                  sei = sei, 
+                  data = MVRegressionData, 
+                  method = "ML", 
+                  mods = ~ quality + reputation, 
+                  test = "knha")
+
+m.qual.rep
+
+Funnel plot: meta::funnel(m.gen,
+             xlim = c(-0.5, 2),
+             studlab = TRUE)
+peters test of intercept - bias: metabias(m.gen, method.bias = "peters") 
+
+Three level meta analysis (nesting in studies) with metafor package. e.g. 
+full.model <- rma.mv(yi = z, 
+                     V = var.z, 
+                     slab = author,
+                     data = Chernobyl,
+                     random = ~ 1 | author/es.id, 
+                     test = "t", 
+                     method = "REML")
+
+
+To the left of /, we put in the level 3 (cluster) variable. To the right, we insert the lower-order variable nested in the larger cluster. 
+
+i2 <- var.comp(full.model)
+summary(i2) allows you to see i2 at each level. 
+can add   mods = ~ var1+var2 for regression analysis 
+can use Sandich estimator for robust variance estimation. 
